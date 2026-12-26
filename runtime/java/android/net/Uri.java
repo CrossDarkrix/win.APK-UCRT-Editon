@@ -149,8 +149,81 @@ public abstract class Uri implements Parcelable, Comparable<Uri> {
         if (file == null) {
             throw new NullPointerException("file");
         }
-        PathPart path = PathPart.fromDecoded(file.getAbsolutePath());
+        String p = file.getAbsolutePath();
+        // Windows absolute paths (C:\..., \\server\share\...) contain no
+        // '/', so PathPart encoding percent-encodes the WHOLE path
+        // (file://C%3A%5CUsers%5C...). Stringifying and re-parsing that
+        // makes the entire encoded path the AUTHORITY and leaves getPath()
+        // empty, so ContentResolver can no longer open the file (measured
+        // with UCRT AirPlay artwork: "[audio] art: -: cannot read the
+        // file" while the artwork file itself was saved fine). Normalize
+        // to the standard file-URI form file:///C:/... (forward slashes,
+        // leading slash before the drive letter) so the Uri round-trips
+        // through toString()/parse() like a POSIX path does. POSIX paths
+        // are untouched.
+        if (p.length() >= 3 && isAsciiLetter(p.charAt(0)) && p.charAt(1) == ':'
+                && (p.charAt(2) == '\\' || p.charAt(2) == '/')) {
+            p = "/" + p.replace('\\', '/');
+        } else if (p.startsWith("\\\\")) {
+            p = p.replace('\\', '/');
+        }
+        PathPart path = PathPart.fromDecoded(p);
         return new HierarchicalUri("file", Part.EMPTY, path, Part.NULL, Part.NULL);
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    }
+
+    /**
+     * The on-disk path this file:// Uri names, converting the forms a
+     * Windows host produces back to a path java.io.File can open. This is
+     * the single conversion layer for file references: ContentResolver's
+     * file: branches call it instead of getPath() directly.
+     *
+     * Handles, in order:
+     *   file:///C:/Users/.../art.png  -> C:/Users/.../art.png
+     *   file://C:/Users/...           -> C:/Users/... (drive as authority)
+     *   file://C%3A%5CUsers%5C...     -> C:\Users\... (legacy fromFile
+     *      output before the normalization above: the whole encoded
+     *      Windows path landed in the authority, path empty)
+     *   file://server/share/...       -> \\server\share\... (Windows only)
+     *   file:///storage/...           -> /storage/... (unchanged)
+     *
+     * getAuthority()/getPath() have already percent-decoded exactly once,
+     * so a literal "%5C" in a filename (encoded %255C) stays literal --
+     * nothing here decodes a second time. Returns null for non-file
+     * schemes and for a file Uri with no path at all.
+     */
+    public String macapkFilePath() {
+        if (!"file".equals(getScheme())) return null;
+        String path = getPath();
+        String authority = getAuthority();
+        if (authority != null && !authority.isEmpty()
+                && !"localhost".equalsIgnoreCase(authority)) {
+            boolean driveAuthority = authority.length() == 2
+                && isAsciiLetter(authority.charAt(0)) && authority.charAt(1) == ':';
+            boolean windowsAuthority = driveAuthority
+                || authority.indexOf('\\') >= 0
+                || (authority.length() >= 3 && isAsciiLetter(authority.charAt(0))
+                    && authority.charAt(1) == ':'
+                    && (authority.charAt(2) == '\\' || authority.charAt(2) == '/'));
+            if (windowsAuthority) {
+                return authority + (path == null ? "" : path);
+            }
+            if (File.separatorChar == '\\' && path != null && !path.isEmpty()) {
+                // Standard UNC file URI: file://server/share/file
+                return "\\\\" + authority + path.replace('/', '\\');
+            }
+            // Unknown authority on a POSIX host: AOSP ignores it and uses
+            // the path, so fall through and do the same.
+        }
+        if (path == null) return null;
+        if (path.length() >= 3 && path.charAt(0) == '/'
+                && isAsciiLetter(path.charAt(1)) && path.charAt(2) == ':') {
+            return path.substring(1);
+        }
+        return path;
     }
 
     /**

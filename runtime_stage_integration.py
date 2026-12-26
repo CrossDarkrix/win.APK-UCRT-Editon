@@ -48,17 +48,56 @@ def normalize(base: Path, value: Path) -> Path:
     return value.expanduser().resolve() if value.is_absolute() else (base / value).resolve()
 
 
+
+def decode_tool_output(data: bytes) -> str:
+    """JDKツール出力・レポートを文字コードに依らず読む。
+
+    日本語WindowsのJDKツール (jdeps/jlink等) は警告等をCP932
+    (Shift_JIS) で出すことがあり、MSYS2等のUTF-8ロケールのPythonで
+    text=Trueのまま受けるとUnicodeDecodeErrorで落ちる (byte 0x8c等)。
+    UTF-8を優先し、駄目ならCP932、それも駄目なら置換して必ず返す。
+    """
+    for encoding in ("utf-8-sig", "cp932"):
+        try:
+            text = data.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        text = data.decode("utf-8", errors="replace")
+    # JDK_JAVA_OPTIONS注入時の通知行はレポートを汚すので除く。
+    lines = [x for x in text.splitlines()
+             if not x.startswith("NOTE: Picked up JDK_JAVA_OPTIONS:")]
+    return "\n".join(lines)
+
+
+def read_text_tolerant(path: Path) -> str:
+    return decode_tool_output(path.read_bytes())
+
+
+def tool_env() -> dict[str, str]:
+    """JDKツール出力を英語・UTF-8に寄せる。
+
+    jdeps --jdk-internals の解析は英語表記 (JDK internal API) 前提のため、
+    日本語ロケールのままでは警告文が一致せずbaseline判定も崩れる。
+    """
+    env = dict(os.environ)
+    opts = "-Duser.language=en -Duser.country=US -Dfile.encoding=UTF-8"
+    existing = env.get("JDK_JAVA_OPTIONS", "").strip()
+    env["JDK_JAVA_OPTIONS"] = f"{existing} {opts}".strip()
+    return env
+
 def run(name: str, command: Sequence[str], timeout: int = 300) -> CommandResult:
     try:
         completed = subprocess.run(
-            list(command), text=True, capture_output=True, timeout=timeout
+            list(command), capture_output=True, timeout=timeout, env=tool_env()
         )
         return CommandResult(
             name=name,
             command=list(command),
             returncode=completed.returncode,
-            stdout=completed.stdout.strip(),
-            stderr=completed.stderr.strip(),
+            stdout=decode_tool_output(completed.stdout).strip(),
+            stderr=decode_tool_output(completed.stderr).strip(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return CommandResult(name, list(command), 127, "", f"{type(exc).__name__}: {exc}")
@@ -98,8 +137,8 @@ def load_a3(a3_dir: Path) -> tuple[dict[str, Any], Path, list[dict[str, Any]], P
     if not manifest_path.is_file():
         raise IntegrationError(f"A3 runtime manifestがありません: {manifest_path}")
     try:
-        report = json.loads(report_path.read_text(encoding="utf-8-sig"))
-        external_manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+        report = json.loads(read_text_tolerant(report_path))
+        external_manifest = json.loads(read_text_tolerant(manifest_path))
     except (OSError, json.JSONDecodeError) as exc:
         raise IntegrationError(f"A3成果物を読み込めません: {exc}") from exc
     if report.get("phase") != "20-A3" or report.get("verdict") != "PASS":

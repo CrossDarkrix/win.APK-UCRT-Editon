@@ -222,7 +222,10 @@ public class ContentResolver {
         // and content: schemes. We support file: directly (the most common
         // non-provider case) and content: via the provider's openFile path.
         if (uri != null && SCHEME_FILE.equals(uri.getScheme())) {
-            String path = uri.getPath();
+            // macapkFilePath(), not getPath(): converts Windows file Uri
+            // forms (file:///C:/..., legacy authority-encoded paths) back
+            // to an openable path. See Uri.macapkFilePath.
+            String path = uri.macapkFilePath();
             return path != null ? new java.io.FileInputStream(path) : null;
         }
         ContentProvider p = providerFor(uri);
@@ -243,7 +246,7 @@ public class ContentResolver {
     }
     public final java.io.OutputStream openOutputStream(Uri uri, String mode) throws java.io.FileNotFoundException {
         if (uri != null && SCHEME_FILE.equals(uri.getScheme())) {
-            String path = uri.getPath();
+            String path = uri.macapkFilePath();
             return path != null ? new java.io.FileOutputStream(path, mode != null && mode.contains("a")) : null;
         }
         ContentProvider p = providerFor(uri);
@@ -325,7 +328,7 @@ public class ContentResolver {
     public final android.content.res.AssetFileDescriptor openAssetFileDescriptor(Uri uri, String mode)
             throws java.io.FileNotFoundException {
         if (uri != null && SCHEME_FILE.equals(uri.getScheme())) {
-            String path = uri.getPath();
+            String path = uri.macapkFilePath();
             if (path == null) throw new java.io.FileNotFoundException("no path in " + uri);
             android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(
                 new java.io.File(path), android.os.ParcelFileDescriptor.parseMode(mode));
